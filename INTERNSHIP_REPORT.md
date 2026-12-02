@@ -3,7 +3,7 @@
 **Project Title:** Learn To Build A Real-Time GenAI Customer Service Bot  
 **Internship Role:** Data Science & AI/ML Engineering Intern  
 **Internship Organization:** Elevance Skills Technology / NullClass E-Learning  
-**Date of Submission:** November 2026  
+**Date of Submission:** 2 December 2026  
 
 ---
 
