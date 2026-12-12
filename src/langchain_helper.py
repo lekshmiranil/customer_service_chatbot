@@ -89,7 +89,7 @@ class _MockChain:
             return {"result": "This is a mock response for pipeline testing."}
         docs = self.vectordb.similarity_search(query, k=3)
         text = "\n".join(doc.page_content for doc in docs)
-        return {"result": text or "No relevant documents found."}
+        return {"result": text or "No relevant documents found.", "source_documents": docs}
 
     def __call__(self, inputs):
         return self.invoke(inputs)
@@ -113,5 +113,6 @@ def get_qa_chain(vectordb=None):
     return RetrievalQA.from_chain_type(
         llm=llm,
         chain_type="stuff",
-        retriever=vectordb.as_retriever()
+        retriever=vectordb.as_retriever(),
+        return_source_documents=True,
     )

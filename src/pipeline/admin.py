@@ -10,7 +10,8 @@ from src.pipeline.access_control import authorize
 from src.pipeline.ingestion import RAW_DATA_DIR, VERSIONS_DIR, load_manifest, rollback_version
 from src.pipeline.metrics import summarize
 
-ACTIVE_DB_PATH = "faiss_index"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ACTIVE_DB_PATH = str(PROJECT_ROOT / "faiss_index")
 
 
 def deny():

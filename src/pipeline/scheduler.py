@@ -8,24 +8,24 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent.parent))
 
 from src.pipeline.ingestion import (
-    process_incoming_documents,
-    create_version_snapshot,
-    rollback_version,
-    load_manifest,
-    save_manifest,
+    _atomic_replace_dir,
     backup_staging,
-    restore_staging
+    create_version_snapshot,
+    load_manifest,
+    process_incoming_documents,
+    restore_staging,
+    rollback_version,
+    save_manifest,
 )
 from src.pipeline.evaluator import run_quality_evaluation, EvaluationInconclusiveError
 from src.pipeline.maintenance import is_within_maintenance_window
-from src.langchain_helper import create_vector_db, get_qa_chain
+from src.langchain_helper import create_vector_db, get_qa_chain, get_vectordb, retrieval_confidence
 from src.pipeline.access_control import authorize
 from src.pipeline.metrics import record as record_metric
 
-ACTIVE_DB_PATH = "faiss_index"
-CANDIDATE_DB_PATH = "faiss_candidate"
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ACTIVE_DB_PATH = str(PROJECT_ROOT / "faiss_index")
+CANDIDATE_DB_PATH = str(PROJECT_ROOT / "faiss_candidate")
 IN_PROGRESS_MARKER = PROJECT_ROOT / "dataset" / "update_in_progress.json"
 
 
@@ -37,6 +37,9 @@ def _parse_retry_delays(env_value: str) -> list:
 RETRY_DELAYS = _parse_retry_delays(os.getenv("RETRY_DELAY_MINUTES", "15,30,60"))
 HEALTH_CHECK_WINDOW_SECONDS = int(os.getenv("HEALTH_CHECK_WINDOW_SECONDS", "300"))
 HEALTH_CHECK_POLL_SECONDS = int(os.getenv("HEALTH_CHECK_POLL_SECONDS", "30"))
+MIN_HEALTH_CONFIDENCE = float(os.getenv("MIN_HEALTH_CONFIDENCE", "0.25"))
+MAX_HEALTH_LATENCY_MS = float(os.getenv("MAX_HEALTH_LATENCY_MS", "15000"))
+MAINTENANCE_WAIT_TIMEOUT_SECONDS = int(os.getenv("MAINTENANCE_WAIT_TIMEOUT_SECONDS", "300"))
 
 DAILY_QUOTA_MARKERS = ("perday", "per_day", "requests_per_day")
 
@@ -77,14 +80,17 @@ def _clear_marker():
 def _rollback_and_restore(snapshot_version, documents_before):
     """
     Undo a failed attempt: restore the vector index from this attempt's
-    snapshot (if one was taken), put the staging folder back, and restore
-    the document registry so the files are treated as pending again.
+    snapshot (or delete a newly created index if none existed before),
+    put the staging folder back, and restore the document registry.
     Clears the in-flight marker once the state is consistent again.
     """
     if os.path.exists(CANDIDATE_DB_PATH):
         shutil.rmtree(CANDIDATE_DB_PATH, ignore_errors=True)
     if snapshot_version is not None:
         rollback_version(snapshot_version, ACTIVE_DB_PATH)
+    elif os.path.exists(ACTIVE_DB_PATH):
+        # First-run failure: no prior snapshot existed, so do not leave faulty index active
+        shutil.rmtree(ACTIVE_DB_PATH, ignore_errors=True)
     restore_staging()
     manifest = load_manifest()
     manifest["documents"] = documents_before
@@ -208,18 +214,28 @@ def execute_pipeline_update_with_retries(token=None):
                 attempt = new_attempt
                 continue
 
-            # Step 4.5: Hold the approved update until the maintenance window opens
+            # Step 4.5: Hold the approved update until the maintenance window opens (bounded wait)
             if not is_within_maintenance_window():
-                print("Update approved but outside maintenance window. Waiting for window to open...")
+                print("Update approved but outside maintenance window. Waiting up to "
+                      f"{MAINTENANCE_WAIT_TIMEOUT_SECONDS}s for window to open...")
+                wait_start = time.time()
                 while not is_within_maintenance_window():
-                    time.sleep(60)
+                    if time.time() - wait_start >= MAINTENANCE_WAIT_TIMEOUT_SECONDS:
+                        print("Maintenance window wait timed out. Deferring activation cleanly.")
+                        _rollback_and_restore(snapshot_version, documents_before)
+                        record_metric(
+                            "pipeline_attempt",
+                            outcome="deferred_outside_window",
+                            attempt_number=attempt + 1,
+                            duration_seconds=round(time.time() - attempt_start, 1),
+                        )
+                        return False
+                    time.sleep(min(60, max(1, MAINTENANCE_WAIT_TIMEOUT_SECONDS - (time.time() - wait_start))))
                 print("Maintenance window is now open. Proceeding with activation.")
 
-            # Step 5: Activate candidate index into ACTIVE_DB_PATH
+            # Step 5: Atomically swap candidate index into ACTIVE_DB_PATH
             print("Activating approved knowledge base index...")
-            if os.path.exists(ACTIVE_DB_PATH):
-                shutil.rmtree(ACTIVE_DB_PATH)
-            shutil.copytree(CANDIDATE_DB_PATH, ACTIVE_DB_PATH)
+            _atomic_replace_dir(Path(CANDIDATE_DB_PATH), Path(ACTIVE_DB_PATH))
             if os.path.exists(CANDIDATE_DB_PATH):
                 shutil.rmtree(CANDIDATE_DB_PATH, ignore_errors=True)
             # Record activation event for audit/monitoring
@@ -227,18 +243,53 @@ def execute_pipeline_update_with_retries(token=None):
 
             print(f"Update passed quality gate. Activated! Starting {HEALTH_CHECK_WINDOW_SECONDS}s health observation window...")
 
-            chain = get_qa_chain()  # built once, reused for every ping
+            active_vectordb = get_vectordb(ACTIVE_DB_PATH)
+            chain = get_qa_chain(active_vectordb)
             health_check_passed = True
             observation_start = time.time()
+            probe_question = "What is the refund policy?"
 
+            def _run_health_probe(invoke_llm: bool) -> bool:
+                probe_start = time.time()
+                confidence = retrieval_confidence(active_vectordb, probe_question)
+                if confidence < MIN_HEALTH_CONFIDENCE:
+                    print(f"Health check failed: low retrieval confidence ({confidence} < {MIN_HEALTH_CONFIDENCE}).")
+                    record_metric("pipeline_health_check", ok=False, confidence=confidence, reason="low_confidence")
+                    return False
+
+                if invoke_llm:
+                    test_res = chain.invoke({"query": probe_question})
+                    latency_ms = round((time.time() - probe_start) * 1000, 1)
+                    answer_text = str(test_res.get("result", "") if isinstance(test_res, dict) else test_res).strip()
+                    source_docs = test_res.get("source_documents") if isinstance(test_res, dict) else None
+                    has_sources = True if source_docs is None else len(source_docs) > 0
+                    if not answer_text or len(answer_text) < 2 or not has_sources or latency_ms > MAX_HEALTH_LATENCY_MS:
+                        print(f"Health check failed: answer_len={len(answer_text)}, sources={has_sources}, latency_ms={latency_ms}.")
+                        record_metric(
+                            "pipeline_health_check",
+                            ok=False,
+                            confidence=confidence,
+                            latency_ms=latency_ms,
+                            reason="bad_probe_response",
+                        )
+                        return False
+                    record_metric("pipeline_health_check", ok=True, confidence=confidence, latency_ms=latency_ms)
+                else:
+                    latency_ms = round((time.time() - probe_start) * 1000, 1)
+                    record_metric("pipeline_health_check", ok=True, confidence=confidence, latency_ms=latency_ms)
+                return True
+
+            first_probe = True
             while time.time() - observation_start < HEALTH_CHECK_WINDOW_SECONDS:
                 try:
-                    test_res = chain.invoke({"query": "System Health Check"})
-                    if not test_res:
+                    # Run full LLM/chain probe once, then local retrieval probes to protect API quota
+                    if not _run_health_probe(invoke_llm=first_probe):
                         health_check_passed = False
                         break
+                    first_probe = False
                 except Exception as e:
                     print(f"Health check query exception detected: {e}")
+                    record_metric("pipeline_health_check", ok=False, reason=type(e).__name__)
                     health_check_passed = False
                     break
                 time.sleep(HEALTH_CHECK_POLL_SECONDS)

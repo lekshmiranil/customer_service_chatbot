@@ -1,22 +1,37 @@
 [
   {
     "question": "What if I don't like this bootcamp?",
-    "expected_keywords": ["refund", "guidelines", "policy"]
+    "expected_keywords": ["refund", "guidelines", "policy"],
+    "forbidden_keywords": []
   },
   {
-  "question": "Does this bootcamp have lifetime access?",
-  "expected_keywords": ["yes", "lifetime"]
+    "question": "Does this bootcamp have lifetime access?",
+    "expected_keywords": ["yes", "lifetime"],
+    "forbidden_keywords": ["no lifetime"]
   },
   {
     "question": "Is there an EMI option?",
-    "expected_keywords": ["no"]
+    "expected_keywords": ["no"],
+    "forbidden_keywords": ["yes"]
   },
   {
-  "question": "Do you provide any virtual internship?",
-  "expected_keywords": ["yes", "internship"]
+    "question": "Do you provide any virtual internship?",
+    "expected_keywords": ["yes", "internship"],
+    "forbidden_keywords": ["no internship"]
   },
   {
     "question": "What is the minimum RAM required for the laptop?",
-    "expected_keywords": ["4gb", "ram", "laptop"]
+    "expected_keywords": ["4gb", "ram", "laptop"],
+    "forbidden_keywords": []
+  },
+  {
+    "question": "How can I get help if I have a doubt and need support?",
+    "expected_keywords": ["discord", "server"],
+    "forbidden_keywords": []
+  },
+  {
+    "question": "What is the duration of this bootcamp?",
+    "expected_keywords": ["3", "months"],
+    "forbidden_keywords": []
   }
 ]
