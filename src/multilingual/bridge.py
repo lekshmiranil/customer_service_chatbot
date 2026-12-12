@@ -51,7 +51,7 @@ def _notice_text(resolved, lang):
 
 
 def handle_turn(session_id, customer_id="", text="", now=None, cfg=None,
-                db_path=None, force_language=""):
+                db_path=None, force_language="", restore_code=""):
     """Process one customer message and return a result dict."""
     global LAST_ERROR
     requested = str(session_id or "").strip()
@@ -64,10 +64,11 @@ def handle_turn(session_id, customer_id="", text="", now=None, cfg=None,
             requested = session_store.new_session_id()
         conn = session_store.connect(path)
         resolved = session_store.resolve_session(
-            conn, requested, str(customer_id or "").strip(), when, cfg
+            conn, requested, str(customer_id or "").strip(), when, cfg, str(restore_code or "").strip()
         )
         session = resolved.get("session") or {}
         active_id = session.get("session_id") or requested
+        issued_code = session_store.ensure_restore_code(conn, active_id)
         state = session.get("state") or summary.empty_state("en")
 
         new_state, result = dialogue.handle_message(state, text, cfg, force_language)
@@ -109,6 +110,7 @@ def handle_turn(session_id, customer_id="", text="", now=None, cfg=None,
             "switched": bool(result.get("switched")),
             "mixed": bool(result.get("mixed")),
             "turns": turns,
+            "restore_code": issued_code,
             "result": result,
         }
     except Exception as exc:

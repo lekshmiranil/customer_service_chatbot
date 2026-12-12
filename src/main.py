@@ -312,6 +312,15 @@ ml_customer_id = st.sidebar.text_input(
     key="ml_customer_id",
     disabled=not use_multilingual,
 ).strip()
+ml_restore_code = st.sidebar.text_input(
+    "Restore code (to continue an earlier conversation)",
+    key="ml_restore_code",
+    type="password",
+    disabled=not use_multilingual,
+).strip()
+ml_code_slot = st.sidebar.empty()
+if st.session_state.get("ml_issued_code"):
+    ml_code_slot.info("Your restore code: " + st.session_state["ml_issued_code"] + ". Keep it to continue later.")
 current_settings = current_settings + (use_multilingual,)
 if use_multilingual:
     ml_bridge.sweep()  # ends sessions idle for the configured time; never raises
@@ -435,10 +444,13 @@ def ml_run_layer(question):
     if previous and previous[0] == question:
         return previous[1]  # a setting change re-asks the same question: do not count it twice
     result = ml_bridge.handle_turn(
-        st.session_state.get("ml_session_id", ""), ml_customer_id, text=question
+        st.session_state.get("ml_session_id", ""), ml_customer_id, text=question, restore_code=ml_restore_code
     )
     if result.get("ok"):
         st.session_state["ml_session_id"] = result["session_id"]  # the id changes after expiry or restore
+        if result.get("restore_code"):
+            st.session_state["ml_issued_code"] = result["restore_code"]
+            ml_code_slot.info("Your restore code: " + result["restore_code"] + ". Keep it to continue later.")
     st.session_state["ml_last"] = (question, result)
     return result
 

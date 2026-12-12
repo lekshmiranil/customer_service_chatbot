@@ -84,6 +84,7 @@ def connect(path=None):
     conn = sqlite3.connect(target, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _ensure_restore_columns(conn)
     return conn
 
 
@@ -193,13 +194,14 @@ def _within_window(row, now, cfg):
     return now - _parse(row["last_active_at"]) <= timedelta(hours=cfg["session"]["restore_window_hours"])
 
 
-def find_restorable(conn, customer_id, now, cfg, exclude=()):
+def find_restorable(conn, customer_id, now, cfg, exclude=(), restore_code=""):
     """The most recent ended session of this customer if it is inside the restore window and has content."""
     if not customer_id:
         return None
     rows = [_row(r) for r in conn.execute(
         "SELECT * FROM sessions WHERE customer_id = ? AND ended_at IS NOT NULL", (customer_id,)).fetchall()]
     rows = [r for r in rows if r["session_id"] not in exclude]
+    rows = _authorised_rows(conn, customer_id, rows, restore_code, now)
     if not rows:
         return None
     latest = max(rows, key=lambda r: _parse(r["last_active_at"]))
@@ -208,7 +210,7 @@ def find_restorable(conn, customer_id, now, cfg, exclude=()):
     return None
 
 
-def resolve_session(conn, session_id, customer_id, now, cfg):
+def resolve_session(conn, session_id, customer_id, now, cfg, restore_code=""):
     """Finds or creates the session for this message. Returns a dict with session, status ('active', 'restored' or
     'new'), notice ('', 'restored' or 'expired_new'), summary (the restored summary or None) and previous_session_id."""
     now = utc_now(now)
@@ -239,7 +241,7 @@ def resolve_session(conn, session_id, customer_id, now, cfg):
     candidates = []
     if old and not changed and old.get("summary") and _within_window(old, now, cfg) and summ.has_content(old["summary"]):
         candidates.append(old)
-    other = find_restorable(conn, customer_id, now, cfg, exclude=(row["session_id"],) if row else ())
+    other = find_restorable(conn, customer_id, now, cfg, exclude=(row["session_id"],) if row else (), restore_code=restore_code)
     if other:
         candidates.append(other)
     previous = max(candidates, key=lambda r: _parse(r["last_active_at"])) if candidates else None
@@ -266,3 +268,143 @@ def session_status(conn, session_id, now, cfg):
         return "ended"
     idle = utc_now(now) - _parse(row["last_active_at"])
     return "expired" if idle >= timedelta(minutes=cfg["session"]["inactivity_minutes"]) else "active"
+
+# ---- restore codes: a customer ID alone no longer restores another conversation ----
+import hashlib
+import hmac
+import secrets
+
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+MAX_FAILED_RESTORES = 5
+LOCKOUT_MINUTES = 15
+
+
+def _ensure_restore_columns(conn):
+    """Adds the restore-code column and the failure log to databases created before restore codes existed."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "restore_code_hash" not in columns:
+        try:
+            conn.execute("ALTER TABLE sessions ADD COLUMN restore_code_hash TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # another connection added it first
+    conn.execute("CREATE TABLE IF NOT EXISTS restore_failures (customer_id TEXT NOT NULL, at TEXT NOT NULL)")
+    conn.commit()
+
+
+def _hash_code(code, salt_hex):
+    digest = hashlib.pbkdf2_hmac("sha256", code.strip().upper().encode("utf-8"), bytes.fromhex(salt_hex), 100000)
+    return digest.hex()
+
+
+def ensure_restore_code(conn, session_id):
+    """Issues a code for a session that has a customer id and no code yet. Returns the plain code once, else ''."""
+    row = conn.execute(
+        "SELECT customer_id, restore_code_hash FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is None or not row["customer_id"] or row["restore_code_hash"]:
+        return ""
+    code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
+    salt = secrets.token_hex(16)
+    conn.execute("UPDATE sessions SET restore_code_hash = ? WHERE session_id = ?",
+                 (salt + "$" + _hash_code(code, salt), session_id))
+    conn.commit()
+    return code
+
+
+def verify_restore_code(row, code):
+    stored = str(row.get("restore_code_hash") or "")
+    if not stored or not code or "$" not in stored:
+        return False
+    salt, expected = stored.split("$", 1)
+    try:
+        return hmac.compare_digest(_hash_code(code, salt), expected)
+    except ValueError:
+        return False
+
+
+def _restore_locked(conn, customer_id, now):
+    cutoff = _iso(now - timedelta(minutes=LOCKOUT_MINUTES))
+    count = conn.execute("SELECT COUNT(*) FROM restore_failures WHERE customer_id = ? AND at >= ?",
+                         (customer_id, cutoff)).fetchone()[0]
+    return count >= MAX_FAILED_RESTORES
+
+
+def _authorised_rows(conn, customer_id, rows, restore_code, now):
+    """Keeps only sessions whose code matches. No code, a wrong code or a lockout all give nothing."""
+    code = str(restore_code or "").strip()
+    if not code or not rows or _restore_locked(conn, customer_id, now):
+        return []
+    matched = [r for r in rows if verify_restore_code(r, code)]
+    if not matched:
+        conn.execute("INSERT INTO restore_failures (customer_id, at) VALUES (?, ?)", (customer_id, _iso(now)))
+        conn.commit()
+    return matched
+
+# ---- restore codes: a customer ID alone no longer restores another conversation ----
+import hashlib
+import hmac
+import secrets
+
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
+MAX_FAILED_RESTORES = 5
+LOCKOUT_MINUTES = 15
+
+
+def _ensure_restore_columns(conn):
+    """Adds the restore-code column and the failure log to databases created before restore codes existed."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "restore_code_hash" not in columns:
+        try:
+            conn.execute("ALTER TABLE sessions ADD COLUMN restore_code_hash TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # another connection added it first
+    conn.execute("CREATE TABLE IF NOT EXISTS restore_failures (customer_id TEXT NOT NULL, at TEXT NOT NULL)")
+    conn.commit()
+
+
+def _hash_code(code, salt_hex):
+    digest = hashlib.pbkdf2_hmac("sha256", code.strip().upper().encode("utf-8"), bytes.fromhex(salt_hex), 100000)
+    return digest.hex()
+
+
+def ensure_restore_code(conn, session_id):
+    """Issues a code for a session that has a customer id and no code yet. Returns the plain code once, else ''."""
+    row = conn.execute(
+        "SELECT customer_id, restore_code_hash FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is None or not row["customer_id"] or row["restore_code_hash"]:
+        return ""
+    code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
+    salt = secrets.token_hex(16)
+    conn.execute("UPDATE sessions SET restore_code_hash = ? WHERE session_id = ?",
+                 (salt + "$" + _hash_code(code, salt), session_id))
+    conn.commit()
+    return code
+
+
+def verify_restore_code(row, code):
+    stored = str(row.get("restore_code_hash") or "")
+    if not stored or not code or "$" not in stored:
+        return False
+    salt, expected = stored.split("$", 1)
+    try:
+        return hmac.compare_digest(_hash_code(code, salt), expected)
+    except ValueError:
+        return False
+
+
+def _restore_locked(conn, customer_id, now):
+    cutoff = _iso(now - timedelta(minutes=LOCKOUT_MINUTES))
+    count = conn.execute("SELECT COUNT(*) FROM restore_failures WHERE customer_id = ? AND at >= ?",
+                         (customer_id, cutoff)).fetchone()[0]
+    return count >= MAX_FAILED_RESTORES
+
+
+def _authorised_rows(conn, customer_id, rows, restore_code, now):
+    """Keeps only sessions whose code matches. No code, a wrong code or a lockout all give nothing."""
+    code = str(restore_code or "").strip()
+    if not code or not rows or _restore_locked(conn, customer_id, now):
+        return []
+    matched = [r for r in rows if verify_restore_code(r, code)]
+    if not matched:
+        conn.execute("INSERT INTO restore_failures (customer_id, at) VALUES (?, ?)", (customer_id, _iso(now)))
+        conn.commit()
+    return matched
