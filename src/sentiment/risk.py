@@ -30,13 +30,23 @@ DUPLICATE_RES = (
 
 LEGAL_PHRASES = (
     "legal action", "legal notice", "legal case", "legal proceedings", "legal steps", "take legal", "lawyer",
-    "attorney", "lawsuit", "sue you", "suing", "i will sue", "i'll sue", "court", "consumer court",
+    "attorney", "lawsuit", "sue you", "suing", "i will sue", "i'll sue", "consumer court",
     "consumer forum", "consumer protection", "file a case", "police complaint", "cyber crime", "cybercrime",
     "ombudsman",
     "वकील", "कानूनी", "अदालत", "कोर्ट", "केस करूंगा", "केस करूँगा", "उपभोक्ता फोरम", "पुलिस",
     "vakil", "kanooni", "kanuni", "adalat", "case karunga", "police complaint",
     "വക്കീൽ", "വക്കീല", "കോടതി", "നിയമ നടപടി", "പോലീസ്", "കേസ് കൊടുക്കും",
     "vakkeel", "kodathi", "niyama nadapadi", "case kodukkum",
+    "வழக்கறிஞர்", "நீதிமன்றம்", "சட்ட நடவடிக்கை", "போலீஸ்", "vakkil", "neethimanram",
+    "న్యాయవాది", "కోర్టు", "చట్టపరమైన చర్య", "పోలీసు",
+    "ವಕೀಲರು", "ನ್ಯಾಯಾಲಯ", "ಕಾನೂನು ಕ್ರಮ", "ಪೊಲೀಸ್",
+)
+LEGAL_RES = (
+    re.compile(
+        r"\b(?:go\s+to|take\s+(?:you|this)\s+to|drag\s+(?:you|this)\s+to|see\s+you\s+in|"
+        r"approach|file\s+(?:in|before)|high|supreme|district|small\s+claims)\s+court\b"
+    ),
+    re.compile(r"\bcourt\s+(?:case|notice|summons|hearing|order|complaint)\b"),
 )
 
 
@@ -48,6 +58,6 @@ def detect_risks(text):
         found.append("account_compromise")
     if has_any(value, DUPLICATE_PHRASES) or any(rx.search(value) for rx in DUPLICATE_RES):
         found.append("duplicate_payment")
-    if has_any(value, LEGAL_PHRASES):
+    if has_any(value, LEGAL_PHRASES) or any(rx.search(value) for rx in LEGAL_RES):
         found.append("legal_threat")
     return found

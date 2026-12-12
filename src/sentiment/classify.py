@@ -20,9 +20,10 @@ def raw_scores(text):
     praise = L.hits(value, L.PRAISE)
     fail = L.hits(value, L.FAILURE)
     strong = L.hits(value, L.SARCASM_STRONG)
+    delay_harm = L.has_delay_or_harm(value)
     resolved = bool(L.hits(value, L.RESOLVED)) and not L.NOT_RESOLVED_RE.search(value)
 
-    negative = 0.45 * len(neg) + (0.2 if fail else 0.0)
+    negative = 0.45 * len(neg) + (0.2 if (fail or delay_harm) else 0.0)
     if negative > 0 and exclaim:
         negative += 0.1
     frustrated = 0.55 * len(fru)
@@ -32,8 +33,12 @@ def raw_scores(text):
     sarcastic = 0.0
     if strong:
         sarcastic = 0.8
-    elif praise and (fail or neg) and not resolved:
-        sarcastic = 0.7 if fail else 0.6
+    elif praise and (fail or neg or delay_harm) and not resolved:
+        sarcastic = 0.75 if (fail or delay_harm) else 0.6
+    elif thanks and (delay_harm or neg) and not resolved and not fru:
+        # e.g. "Thanks a lot for ignoring me for three days" -> sarcastic,
+        # while "Thanks, but it still doesn't work" stays frustrated.
+        sarcastic = 0.75
     positive = 0.5 * (len(thanks) + len(praise))
     if sarcastic >= FLAG_THRESHOLD:
         positive = 0.0

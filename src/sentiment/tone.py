@@ -29,19 +29,48 @@ MESSAGES = {
         "next_day": "നിങ്ങളുടെ അഭ്യർത്ഥന അടുത്ത പ്രവൃത്തി ദിവസത്തേക്ക് ഷെഡ്യൂൾ ചെയ്തിട്ടുണ്ട്.",
         "now": "നിങ്ങളുടെ അഭ്യർത്ഥന ഞങ്ങളുടെ സപ്പോർട്ട് ടീമിന് കൈമാറി.",
     },
+    "ta": {
+        "empathy": "சிரமத்திற்கு வருந்துகிறோம். இதைச் சரிசெய்ய நாங்கள் உதவுவோம்.",
+        "thanks": "உங்கள் செய்திக்கு நன்றி.",
+        "priority": "இதை முக்கியத்துவத்துடன் பரிசீலித்து வருகிறோம்.",
+        "composed": "உங்கள் பிரச்சினையை நாங்கள் தீவிரமாகக் கவனிக்கிறோம்.",
+        "on_call": "உங்கள் கோரிக்கை எங்கள் ஆன்-கால் குழுவிற்கு அனுப்பப்பட்டுள்ளது.",
+        "next_day": "உங்கள் கோரிக்கை அடுத்த வேலை நாளுக்குத் திட்டமிடப்பட்டுள்ளது.",
+        "now": "உங்கள் கோரிக்கை எங்கள் ஆதரவுக் குழுவிற்கு அனுப்பப்பட்டுள்ளது.",
+    },
+    "te": {
+        "empathy": "మీకు కలిగిన అసౌకర్యానికి చింతిస్తున్నాము. దీనిని పరిష్కరించడంలో మేము సహాయం చేస్తాము.",
+        "thanks": "మీ సందేశానికి ధన్యవాదాలు.",
+        "priority": "మేము దీనిని ప్రాధాన్యతతో పరిశీలిస్తున్నాము.",
+        "composed": "మీ సమస్యను మేము సీరియస్‌గా తీసుకుంటున్నాము.",
+        "on_call": "మీ అభ్యర్థన మా ఆన్-కాల్ బృందానికి పంపబడింది.",
+        "next_day": "మీ అభ్యర్థన తదుపరి పని దినానికి షెడ్యూల్ చేయబడింది.",
+        "now": "మీ అభ్యర్థన మా సపోర్ట్ బృందానికి పంపబడింది.",
+    },
+    "kn": {
+        "empathy": "ತೊಂದರೆಗೆ ವಿಷಾದಿಸುತ್ತೇವೆ. ಇದನ್ನು ಪರಿಹರಿಸಲು ನಾವು ಸಹಾಯ ಮಾಡುತ್ತೇವೆ.",
+        "thanks": "ನಿಮ್ಮ ಸಂದೇಶಕ್ಕೆ ಧನ್ಯವಾದಗಳು.",
+        "priority": "ನಾವು ಇದನ್ನು ಆದ್ಯತೆಯ ಮೇರೆಗೆ ಪರಿಶೀಲಿಸುತ್ತಿದ್ದೇವೆ.",
+        "composed": "ನಿಮ್ಮ ಸಮಸ್ಯೆಯನ್ನು ನಾವು ಗಂಭೀರವಾಗಿ ಪರಿಗಣಿಸುತ್ತಿದ್ದೇವೆ.",
+        "on_call": "ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ನಮ್ಮ ಆನ್-ಕಾಲ್ ತಂಡಕ್ಕೆ ಕಳುಹಿಸಲಾಗಿದೆ.",
+        "next_day": "ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ಮುಂದಿನ ಕೆಲಸದ ದಿನಕ್ಕೆ ನಿಗದಿಪಡಿಸಲಾಗಿದೆ.",
+        "now": "ನಿಮ್ಮ ವಿನಂತಿಯನ್ನು ನಮ್ಮ ಬೆಂಬಲ ತಂಡಕ್ಕೆ ಕಳುಹಿಸಲಾಗಿದೆ.",
+    },
 }
 
 
 def detect_language(text):
-    """en, hi or ml by script. Hindi or Malayalam written in Roman letters is treated as English."""
+    """en, hi, ml, ta, te or kn by script. Romanized text stays en for tone templates."""
     value = str(text or "")
-    devanagari = sum(1 for c in value if "\u0900" <= c <= "\u097f")
-    malayalam = sum(1 for c in value if "\u0d00" <= c <= "\u0d7f")
-    if malayalam and malayalam >= devanagari:
-        return "ml"
-    if devanagari:
-        return "hi"
-    return "en"
+    counts = {
+        "hi": sum(1 for c in value if "\u0900" <= c <= "\u097f"),
+        "ml": sum(1 for c in value if "\u0d00" <= c <= "\u0d7f"),
+        "ta": sum(1 for c in value if "\u0b80" <= c <= "\u0bff"),
+        "te": sum(1 for c in value if "\u0c00" <= c <= "\u0c7f"),
+        "kn": sum(1 for c in value if "\u0c80" <= c <= "\u0cff"),
+    }
+    best_lang, best_count = max(counts.items(), key=lambda item: item[1])
+    return best_lang if best_count > 0 else "en"
 
 
 def profile_for(result, risks=()):
