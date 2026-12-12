@@ -29,3 +29,4 @@ test_files/
 
 # End of .gitignore
 project_archive/
+dataset/.staging_backup/
