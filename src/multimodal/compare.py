@@ -303,6 +303,59 @@ def extract_claims(message: str) -> list:
     return claims
 
 
+_PRODUCT_MENTION_RES = (
+    re.compile(r"\b(?:product|item|model)\s*(?:is|was|name|:|-)?\s+([a-z0-9][a-z0-9\- ]{2,35})", re.IGNORECASE),
+    re.compile(r"\b(?:ordered|bought|purchased|received|wrong)\s+(?:a|an|the|my)?\s*([a-z0-9][a-z0-9\- ]{2,30})", re.IGNORECASE),
+    re.compile(r"\bmy\s+([a-z0-9][a-z0-9\- ]{2,30}?)\s+(?:order|arrived|is|was|has|broke|broken|damaged|stopped|doesn't|did)\b", re.IGNORECASE),
+)
+
+_KNOWN_PRODUCT_NOUNS = {
+    "mouse", "keyboard", "speaker", "headphone", "headphones", "earbuds", "laptop",
+    "phone", "smartphone", "tablet", "monitor", "printer", "router", "charger",
+    "cable", "adapter", "battery", "watch", "smartwatch", "camera", "microphone",
+    "capsules", "omega", "bottle", "shoes", "shirt", "jacket", "bag", "backpack",
+    "television", "blender", "kettle", "mixer", "toaster", "fan", "lamp", "chair",
+    "desk", "drive", "ssd", "pendrive", "powerbank",
+}
+
+_GENERIC_PRODUCT_FILLER = _STOPWORDS | {
+    "damaged", "broken", "defective", "working", "stopped", "arrived", "late",
+    "missing", "wrong", "issue", "problem", "shows", "show", "error", "order",
+    "ordered", "payment", "refund", "cancel", "please", "package", "parcel",
+    "delivery", "device", "this", "that", "here", "there", "very", "much",
+}
+
+
+def _extract_product_claim(message: str) -> str:
+    """Extracts an explicit or recognizable product phrase from a customer message."""
+    work = str(message or "")
+    for pat in (_MSG_ORDER_RE, _MSG_ERROR_LABEL_RE, _MSG_ERROR_BARE_RE, _ISO_DATE_RE, _NUMERIC_DATE_RE):
+        work = pat.sub(" ", work)
+
+    for rx in _PRODUCT_MENTION_RES:
+        m = rx.search(work)
+        if not m:
+            continue
+        candidate_tokens = [
+            tok for tok in re.findall(r"[a-z0-9]+", m.group(1).lower())
+            if tok not in _GENERIC_PRODUCT_FILLER and not tok.isdigit()
+        ]
+        # Keep only if at least 1 token is meaningful and <= 4 tokens
+        if candidate_tokens:
+            return " ".join(candidate_tokens[:4])
+
+    tokens = [
+        tok for tok in re.findall(r"[a-z]{3,}", work.lower())
+        if tok not in _GENERIC_PRODUCT_FILLER
+    ]
+    matched_nouns = [tok for tok in tokens if tok in _KNOWN_PRODUCT_NOUNS]
+    if matched_nouns:
+        idx = tokens.index(matched_nouns[0])
+        start = max(0, idx - 1)
+        return " ".join(tokens[start : idx + 1])
+    return ""
+
+
 def _product_words(message: str, document_text: str) -> tuple:
     """Distinctive words of the message that also appear in the document text.
     This is supporting evidence only; it never produces a conflict."""
@@ -489,7 +542,24 @@ def compare_message(message: str, extraction: ExtractionResult, document_text: s
     claims = extract_claims(message)
     words = _product_words(message, document_text)
     checks = [_check_claim(claim, extraction.fields) for claim in claims]
-    
+
+    doc_products = extraction.of_kind("product")
+    if doc_products:
+        doc_product_text = " ".join(item.value for item in doc_products).lower()
+        doc_product_tokens = set(re.findall(r"[a-z0-9]{3,}", doc_product_text))
+        product_claim = _extract_product_claim(message)
+        if product_claim:
+            claim_tokens = set(re.findall(r"[a-z0-9]{3,}", product_claim.lower()))
+            overlap = claim_tokens & doc_product_tokens
+            if not overlap:
+                checks.append(
+                    FieldCheck("product", product_claim, "unclear", (doc_products[0].value,))
+                )
+            elif not checks:
+                # Only append a product match check when no other structured claims exist,
+                # so callers inspecting order/date/amount/error checks keep their exact shape.
+                checks.append(FieldCheck("product", product_claim, "match"))
+
     if not checks:
         return ComparisonResult("needs_confirmation", _no_claims_reply(extraction), [], words)
     verdicts = {check.verdict for check in checks}

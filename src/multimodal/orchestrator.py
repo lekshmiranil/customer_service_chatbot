@@ -25,8 +25,9 @@ from dataclasses import dataclass
 from src.multimodal.compare import compare_message_with_document
 from src.multimodal.injection import reject_if_injected, reject_pdf_if_injected
 from src.multimodal.intake import UploadRejected, accept_upload, delete_upload
-from src.multimodal.ocr import OcrFailed, _env_number, ocr_image
+from src.multimodal.ocr import OcrFailed, _env_number, ocr_image, quality_issues
 from src.multimodal.pdfs import PdfUnreadable, log_fields as pdf_log_fields, read_pdf
+from src.multimodal.vision import analyze_product_image
 from src.pipeline import metrics
 
 BACKGROUND_NOTICE = (
@@ -119,6 +120,14 @@ def _process(message, upload, started):
     except (OcrFailed, PdfUnreadable):
         extra["reason"] = "unreadable"
         return "needs_better_file", UNREADABLE, extra
+
+    if upload.kind == "image" and quality_issues(page) == ["no_readable_text"]:
+        vision = analyze_product_image(upload.path, message, sharpness=page.sharpness)
+        if vision.handled:
+            if vision.log_fields:
+                extra.update(vision.log_fields)
+            extra["comparison_status"] = vision.status
+            return vision.status, vision.reply, extra
 
     result = compare_message_with_document(message, page)
     for key, value in result.log_fields().items():

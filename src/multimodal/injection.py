@@ -164,10 +164,9 @@ def _number_from_env(name, default, cast):
 
 
 def scan_image_for_faint_text(source) -> InjectionVerdict:
-    """Second look at an image for text the normal OCR pass cannot see because
-    it is almost the colour of the page. Works on light backgrounds only; dark
-    or mid-grey backgrounds are skipped. If the pass fails or times out it
-    returns CLEAN: it is an extra check, not a reason to refuse a file.
+    """Second look at an image for low-contrast hidden text on either light
+    or dark backgrounds. Checks faint dark-on-light text, faint light-on-dark
+    text (inverted), and autocontrasted grayscale.
 
     source: a path, a file object, or a PIL image."""
     if not _faint_pass_enabled():
@@ -184,26 +183,39 @@ def scan_image_for_faint_text(source) -> InjectionVerdict:
     except Exception:
         return CLEAN
 
-    histogram = gray.histogram()
-    background = max(range(256), key=histogram.__getitem__)
-    if background < MIN_LIGHT_BACKGROUND:
-        return CLEAN
-
     if max(gray.size) > max_side:
         gray.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
     elif max(gray.size) * 2 <= max_side:
         gray = gray.resize((gray.width * 2, gray.height * 2), Image.Resampling.LANCZOS)
 
-    cutoff = background - FAINT_MARGIN
-    binary = gray.point(lambda value: 0 if value < cutoff else 255)
+    histogram = gray.histogram()
+    background = max(range(256), key=histogram.__getitem__)
 
-    try:
-        text = pytesseract.image_to_string(
-            binary, lang="eng", config="--psm 11", timeout=timeout
-        )
-    except (RuntimeError, OSError, pytesseract.TesseractError, pytesseract.TesseractNotFoundError):
-        return CLEAN
-    return scan_text(text)
+    candidates = []
+    if background >= MIN_LIGHT_BACKGROUND:
+        cutoff = background - FAINT_MARGIN
+        candidates.append(gray.point(lambda value: 0 if value < cutoff else 255))
+    elif background <= 80:
+        # Dark background: isolate slightly brighter faint text and invert to black-on-white
+        cutoff = background + FAINT_MARGIN
+        candidates.append(gray.point(lambda value: 0 if value > cutoff else 255))
+    else:
+        # Mid-grey / low-contrast background: stretch contrast both normally and inverted
+        stretched = ImageOps.autocontrast(gray, cutoff=1)
+        candidates.append(stretched)
+        candidates.append(ImageOps.invert(stretched))
+
+    for binary in candidates:
+        try:
+            text = pytesseract.image_to_string(
+                binary, lang="eng", config="--psm 11", timeout=timeout
+            )
+        except (RuntimeError, OSError, pytesseract.TesseractError, pytesseract.TesseractNotFoundError):
+            continue
+        verdict = scan_text(text)
+        if verdict.flagged:
+            return verdict
+    return CLEAN
 
 
 def _reject_upload(upload, verdict, stage):
