@@ -188,6 +188,9 @@ Located in `src/multilingual`, delivers customer support across 6 Indic language
 - **Multi-Tenant Session Isolation:** Simultaneous customer sessions are isolated in SQLite (`session_data/sessions.db`).
 - **Dynamic Language Packs:** Supports hot-loading new language configurations from `config/languages/` without modifying core code.
 
+### Limitations
+Restoring a conversation needs the customer ID and the restore code shown at the start of the session. This is demo-grade; production use needs the host application's authentication.
+
 ### Checks
 ```bash
 python eval\eval_multilingual_run.py
