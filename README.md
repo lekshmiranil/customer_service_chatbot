@@ -2,7 +2,7 @@
 **Elevance Skills Technology Data Science Internship Project**  
 *Built with LangChain, Google Gemini, FAISS, Streamlit, and Multi-Modal Orchestration*
 
-This project provides an end-to-end, enterprise-ready GenAI Customer Service Chatbot designed to assist learners and customers with instant, grounded, and verified support. It combines retrieval-augmented generation (RAG) with a production knowledge pipeline, multimodal image/PDF order verification, structured SLA-aware ticketing, multilingual sentiment escalation, and context-aware session management across six Indic languages.
+This project provides an end-to-end, production-style GenAI Customer Service Chatbot designed to assist learners and customers with instant, grounded, and verified support. It combines retrieval-augmented generation (RAG) with a production knowledge pipeline, multimodal image/PDF order verification, structured SLA-aware ticketing, multilingual sentiment escalation, and context-aware session management across six languages (English plus five Indian languages).
 
 ---
 
@@ -75,8 +75,8 @@ The pipeline in `src/pipeline` maintains, monitors, and updates the chatbot's ve
 - **Incremental Staging & Deduplication:** Computes SHA-256 hashes of incoming documents in `dataset/raw/`. Unchanged documents and identical content under different filenames are skipped.
 - **Sanitization & Quarantine:** Empty documents, unsupported file formats, and documents containing prompt-injection attempts are automatically isolated in `dataset/quarantine/` without disrupting the pipeline. Sensitive PII (emails, cards, phones) is masked before staging.
 - **Snapshot Versioning & Rollback:** Before any update, the active index is snapshotted under `faiss_versions/v{N}`. The system supports one-command CLI rollback to any historical snapshot.
-- **Pre-Activation Quality Gate:** Updates are built into a candidate index (`faiss_candidate`) and tested against `dataset/eval_qa.json`. Updates scoring below 70% accuracy or lower than `dataset/quality_baseline.json` are rejected and rolled back immediately.
-- **Maintenance Window Enforcement:** Approved updates are held until the configured maintenance window (`MAINTENANCE_WINDOW_START` to `MAINTENANCE_WINDOW_END`, e.g., 02:00–04:00) before atomic activation into `faiss_index/`.
+- **Pre-Activation Quality Gate:** Updates are built into a candidate index (`faiss_candidate`) and tested against `dataset/eval_qa.json`. Updates scoring below 70% on the keyword and source-grounding checks (10 questions), failing the rag_corpus probe, or scoring lower than `dataset/quality_baseline.json` are rejected and rolled back immediately.
+- **Maintenance Window Enforcement:** Approved updates wait for the configured maintenance window (`MAINTENANCE_WINDOW_START` to `MAINTENANCE_WINDOW_END`, for example 16:00 to 17:00) before atomic activation into `faiss_index/`. If the window does not open within MAINTENANCE_WAIT_TIMEOUT_SECONDS (default 300), the update is deferred and rolled back cleanly, and can be run again inside the window.
 - **Health Check & Auto-Rollback:** Following activation, the pipeline monitors health queries for 300 seconds. If an infrastructure or index error is detected, it automatically restores the previous version.
 - **Access Control & Telemetry:** CLI commands require role tokens (`admin`, `pipeline`, `viewer`). Metrics (latencies, p95, confidence, failure rate, escalations) are logged to `logs/metrics.jsonl`.
 
@@ -95,7 +95,20 @@ python src/pipeline/admin.py rollback 1 --token <token>
 python src/pipeline/admin.py report --token <token>
 ```
 
+### Limitations
+- The quality gate is a regression check on a small question set (10 questions: keyword presence, forbidden terms and word overlap with retrieved sources). It is not a measure of overall answer accuracy.
+- After activation, the health window repeats a retrieval probe against the new index. It does not query the running chat application.
+- Removing a file from `dataset/raw` does not remove its content from the staged data or the index. Content is removed by replacing the document and running an update.
+- The corpus used by the knowledge assistant (`rag_corpus`) is checked by the gate but is not versioned or rolled back by the pipeline.
+- The prompt-injection filter uses a fixed pattern list and can quarantine legitimate documents that mention phrases such as "system prompt".
 ---
+
+### Limitations
+- The quality gate is a regression check on a small question set (10 questions: keyword presence, forbidden terms and word overlap with retrieved sources). It is not a measure of overall answer accuracy.
+- After activation, the health window repeats a retrieval probe against the new index. It does not query the running chat application.
+- Removing a file from `dataset/raw` does not remove its content from the staged data or the index. Content is removed by replacing the document and running an update.
+- The corpus used by the knowledge assistant (`rag_corpus`) is checked by the gate but is not versioned or rolled back by the pipeline.
+- The prompt-injection filter uses a fixed pattern list and can quarantine legitimate documents that mention phrases such as "system prompt".
 
 ## Task 2: Multimodal Customer Support
 
@@ -105,7 +118,9 @@ Located in `src/multimodal`, this layer allows customers to upload receipts, ord
 - **Format Inspection & Sanitization:** Accepts PNG, JPG, JPEG, and PDF (up to 5MB). PyMuPDF inspects PDF object tables to block active content (JavaScript, launch actions, URI redirects), password-protected PDFs, and pixel bombs. Images are normalized and stripped of EXIF metadata.
 - **OCR Field Extraction:** Uses Tesseract OCR with adaptive rotation and contrast thresholding (`fields.py`) to extract Order IDs, transaction dates, monetary amounts, and error codes without hallucination.
 - **Evidence Cross-Validation:** `compare.py` cross-checks extracted values against customer message statements. If values conflict or image quality is degraded, the bot requests clarification or a clearer screenshot instead of guessing.
-- **Visual Injection Screening:** A secondary faint-text pass inspects contrast boundaries to detect and reject hidden adversarial instructions embedded in images.
+- **Visual Injection Screening:** A secondary faint-text pass inspects contrast boundaries on light, dark and mid-grey backgrounds to detect and reject hidden adversarial instructions embedded in images.
+- **Product Comparison:** A product named in the message is compared with the product line on the document. A mismatch asks the customer to confirm and is never reported as a conflict.
+- **Product Photo Inspection:** Images without readable text get local checks (sharpness, colour, edges). Gemini vision is optional, off by default (`VISION_GEMINI_ENABLED=1`), capped per day, and its replies are hedged and never confirm automatically.
 - **30-Second Processing Budget:** If processing exceeds `PROCESSING_BUDGET_SECONDS` (30s), requests move to a background `ThreadPoolExecutor`, notifying the customer with non-blocking progress checks.
 - **Auto-Retention Sweep:** Files and JSON metadata sidecars expire after `UPLOAD_RETENTION_HOURS` (24h) and are purged automatically by a background sweeper.
 
@@ -163,8 +178,8 @@ python eval\eval_rag_run.py
 Located in `src/sentiment`, analyzes tone, history, and urgency to adjust chatbot demeanor and manage escalations.
 
 ### Key Capabilities
-- **6-Label Classifier:** Flags positive, neutral, negative, frustrated, urgent, and sarcastic tones in English, Hindi, and Malayalam (native script and Roman transliteration).
-- **History Context & Sarcasm:** Flags sarcasm when praise follows repeated complaint messages. Repeated negative messages dynamically raise frustration scores.
+- **6-Label Classifier:** Flags positive, neutral, negative, frustrated, urgent, and sarcastic tones in English, Hindi and Malayalam (native script and Roman transliteration) and in romanised Tamil, Telugu and Kannada. Native-script lexicon entries are unreviewed.
+- **History Context & Sarcasm:** Flags sarcasm when praise follows repeated complaint messages, and when praise and a complaint appear in the same message. Repeated negative messages dynamically raise frustration scores.
 - **Calm High-Risk Detection:** Immediately escalates account compromise, double charges, and legal threats even when phrased politely.
 - **Policy Preservation:** Sentiment adjustments only modify opening empathetic greetings; core policy answers and sources remain strictly unmodified.
 - **Queue Orchestration:** Urgent after-hours complaints enter `on_call`; normal complaints schedule for `next_working_day`. Unresolved negative conversations past 15 minutes trigger automatic escalation.
@@ -179,7 +194,7 @@ python eval\eval_sentiment_run.py
 
 ## Task 6: Multilingual Understanding & Sessions
 
-Located in `src/multilingual`, delivers customer support across 6 Indic languages (English, Hindi, Malayalam, Tamil, Telugu, Kannada) in both native script and Roman transliteration.
+Located in `src/multilingual`, delivers customer support across 6 languages (English plus five Indian languages: Hindi, Malayalam, Tamil, Telugu, Kannada) in both native script and Roman transliteration.
 
 ### Key Capabilities
 - **Entity Preservation:** Preserves order IDs (`ORD-12345`), product SKUs, dates, and customer names exactly as typed.
