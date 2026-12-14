@@ -13,6 +13,9 @@ _CLAUSE_RE = re.compile(
 )
 _INDEX_CACHE = {}
 _MARKER_CACHE = {}
+# Common verbs that must match a cue exactly, never fuzzily: "karna" (to do) is close enough to
+# "kharab" (damaged) to invent a delivery request.
+_NO_FUZZY = {"karna", "karne", "karni", "karo", "kare", "karein", "kijiye"}
 
 
 def _key(word):
@@ -33,7 +36,7 @@ def _match(token, cue, cutoff):
         return 0.9 if len(cue) >= 3 and cue in token else 0.0
     if token == cue:
         return 1.0
-    if len(token) >= 4 and len(cue) >= 4 and token[0] == cue[0] and abs(len(token) - len(cue)) <= 2:
+    if token not in _NO_FUZZY and len(token) >= 4 and len(cue) >= 4 and token[0] == cue[0] and abs(len(token) - len(cue)) <= 2:
         if min(len(token), len(cue)) == 4:
             letters = iter(cue)
             if not (len(token) < len(cue) and all(char in letters for char in token)):
