@@ -83,7 +83,7 @@ def _check_grounding(answer: str, source_docs) -> tuple[bool, float]:
     """Checks that retrieved source_documents exist and support the answer's content tokens."""
     if source_docs is None:
         # Custom/test chain did not return source_documents; cannot enforce doc overlap.
-        return True, 1.0
+        _dry = os.getenv("DRY_RUN_LLM", "false").strip().lower() == "true"; return _dry, (1.0 if _dry else 0.0)
     if not source_docs:
         return False, 0.0
 

@@ -126,6 +126,25 @@ def _recover_from_interrupted_update() -> bool:
     return True
 
 
+def _quarantine_rejected_documents(staged_files, attempt):
+    """After the final failed quality evaluation, move the rejected raw documents to quarantine with a
+    reason, so the next run does not rebuild and re-test the same input."""
+    if attempt < len(RETRY_DELAYS):
+        return
+    from src.pipeline.ingestion import QUARANTINE_DIR, RAW_DATA_DIR, _record_quarantine, compute_file_hash
+    for staged in staged_files:
+        raw = RAW_DATA_DIR / staged.name
+        if not raw.exists():
+            continue
+        try:
+            file_hash = compute_file_hash(raw)
+            QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(raw), str(QUARANTINE_DIR / raw.name))
+            _record_quarantine(raw.name, "Rejected by the quality gate after all retries.", file_hash=file_hash)
+        except OSError as exc:
+            print(f"Could not quarantine {raw.name}: {exc}")
+
+
 def _validate_maintenance_config() -> bool:
     """Fails fast on an invalid MAINTENANCE_WINDOW_START/END value, before any
     quota is spent on the quality evaluation."""
@@ -208,7 +227,7 @@ def execute_pipeline_update_with_retries(token=None):
                     attempt_number=attempt + 1,
                     duration_seconds=round(time.time() - attempt_start, 1),
                 )
-                new_attempt = _handle_failure_and_maybe_retry(attempt, "Update failed the quality gate.")
+                _quarantine_rejected_documents(staged_files, attempt); new_attempt = _handle_failure_and_maybe_retry(attempt, "Update failed the quality gate.")
                 if new_attempt is None:
                     return False
                 attempt = new_attempt
